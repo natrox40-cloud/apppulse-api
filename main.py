@@ -9,10 +9,10 @@ Endpoints:
   POST /apps/{app_id}/predict   - 예측 실행 + 리포트 생성
   POST /feedback                - 피드백 수집
   GET  /health                  - 서버 상태
-
+ 
 배포: Vercel Serverless Functions 또는 Railway/Fly.io
 """
-
+ 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -21,9 +21,9 @@ import os
 import json
 from datetime import datetime, date, timedelta
 from supabase import create_client
-
+ 
 app = FastAPI(title="AppPulse API", version="0.1.0")
-
+ 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],  # 프로덕션에서는 도메인 제한
@@ -31,7 +31,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
+ 
 # ---- Supabase ----
 def get_db():
     url = os.environ.get("SUPABASE_URL")
@@ -39,32 +39,33 @@ def get_db():
     if not url or not key:
         raise HTTPException(status_code=500, detail="Database not configured")
     return create_client(url, key)
-
-
+ 
+ 
 # ---- Models ----
 class AppRegister(BaseModel):
     app_id: str
     name: Optional[str] = None
     category: Optional[str] = None
     competitors: Optional[list[str]] = []
-
+ 
 class FeedbackInput(BaseModel):
     report_id: int
     app_id: str
     feedback_type: str  # 'useful', 'inaccurate', 'action_taken'
     action_description: Optional[str] = None
-
+ 
 class PredictRequest(BaseModel):
     generate_report: bool = True
-
-
+    language: str = "ko"  # ko, en, ja, zh
+ 
+ 
 # ---- Endpoints ----
-
+ 
 @app.get("/health")
 def health():
     return {"status": "ok", "timestamp": datetime.now().isoformat()}
-
-
+ 
+ 
 @app.post("/apps")
 def register_app(req: AppRegister):
     """앱을 모니터링 대상으로 등록합니다."""
@@ -86,8 +87,8 @@ def register_app(req: AppRegister):
                    if not (existing.data and len(existing.data) > 0)
                    else "이미 데이터가 수집되고 있는 앱입니다."
     }
-
-
+ 
+ 
 @app.get("/apps")
 def list_apps():
     """등록된 앱 목록과 최신 상태를 반환합니다."""
@@ -120,8 +121,8 @@ def list_apps():
         })
     
     return {"apps": apps, "count": len(apps)}
-
-
+ 
+ 
 @app.get("/apps/{app_id}/latest")
 def get_latest_panel(app_id: str, days: int = 30):
     """앱의 최근 N일 패널 데이터를 반환합니다."""
@@ -144,8 +145,8 @@ def get_latest_panel(app_id: str, days: int = 30):
         "period": f"{result.data[0]['date']} ~ {result.data[-1]['date']}",
         "data": result.data,
     }
-
-
+ 
+ 
 @app.get("/apps/{app_id}/report")
 def get_latest_report(app_id: str):
     """앱의 최신 주간 리포트를 반환합니다."""
@@ -174,8 +175,8 @@ def get_latest_report(app_id: str):
             pass
     
     return report
-
-
+ 
+ 
 @app.get("/apps/{app_id}/reports")
 def get_report_history(app_id: str, limit: int = 10):
     """앱의 리포트 이력을 반환합니다."""
@@ -189,8 +190,8 @@ def get_report_history(app_id: str, limit: int = 10):
         .execute()
     
     return {"app_id": app_id, "reports": result.data or []}
-
-
+ 
+ 
 @app.post("/apps/{app_id}/predict")
 def run_prediction(app_id: str, req: PredictRequest = PredictRequest()):
     """앱의 예측을 실행하고 리포트를 생성합니다."""
@@ -259,7 +260,7 @@ def run_prediction(app_id: str, req: PredictRequest = PredictRequest()):
     # 4. LLM 브리핑 생성 (ANTHROPIC_API_KEY가 있는 경우)
     if req.generate_report and os.environ.get("ANTHROPIC_API_KEY"):
         try:
-            briefing = _generate_briefing(report_data)
+            briefing = _generate_briefing(report_data, language=req.language)
             report_data["briefing_text"] = briefing
         except Exception as e:
             report_data["briefing_text"] = f"브리핑 생성 실패: {str(e)}"
@@ -283,8 +284,8 @@ def run_prediction(app_id: str, req: PredictRequest = PredictRequest()):
     ).execute()
     
     return report_data
-
-
+ 
+ 
 @app.post("/feedback")
 def submit_feedback(req: FeedbackInput):
     """리포트에 대한 고객 피드백을 저장합니다."""
@@ -302,10 +303,10 @@ def submit_feedback(req: FeedbackInput):
         "feedback_type": req.feedback_type,
         "message": "피드백이 기록되었습니다. 향후 리포트 정확도 개선에 활용됩니다."
     }
-
-
+ 
+ 
 # ---- Helper Functions ----
-
+ 
 def _simple_predict(latest: dict, direction: str = "drop") -> float:
     """
     간이 예측 로직 (규칙 기반).
@@ -356,8 +357,8 @@ def _simple_predict(latest: dict, direction: str = "drop") -> float:
         elif health < 0.4: score -= 15
     
     return max(1.0, min(99.0, score))
-
-
+ 
+ 
 def _get_top_factors(latest: dict, prev: dict) -> list:
     """패널 데이터에서 주요 변화 요인을 추출합니다."""
     factors = []
@@ -388,10 +389,10 @@ def _get_top_factors(latest: dict, prev: dict) -> list:
             })
     
     return factors[:6]
-
-
-def _generate_briefing(report_data: dict) -> str:
-    """Claude API로 브리핑을 생성합니다."""
+ 
+ 
+def _generate_briefing(report_data: dict, language: str = "ko") -> str:
+    """Claude API로 브리핑을 생성합니다. language: ko/en/ja/zh"""
     import anthropic
     
     api_key = os.environ.get("ANTHROPIC_API_KEY")
@@ -404,20 +405,29 @@ def _generate_briefing(report_data: dict) -> str:
     metrics = rd["report_json"]["current_metrics"]
     prev = rd["report_json"]["prev_metrics"]
     
-    prompt = f"""앱 '{rd['app_id']}'의 주간 분석 데이터입니다. 브리핑을 작성해주세요.
-
-예측: 급락 {rd['drop_probability']}%, 상승 {rd['rise_probability']}%, 등급 {rd['risk_level']}
-현재: 7d평점 {metrics.get('rating_7d')}, 3d평점 {metrics.get('rating_3d')}, 14d평점 {metrics.get('rating_14d')}, 30d평점 {metrics.get('rating_30d')}
-부정비율: {metrics.get('neg_ratio_7d')}, 가속도: {metrics.get('rating_accel_7v30')}, 연속하락: {metrics.get('negative_streak')}일
-건강도: {metrics.get('health_score')} (불확실성: {metrics.get('health_std')})
-지난주: 7d평점 {prev.get('rating_7d')}, 부정비율 {prev.get('neg_ratio_7d')}
-
-최소 2500자, 종합판단/추세분석/옵션/주의문구 포함."""
-
-    system = """앱 시장 분석 전문가입니다. 팩트 기반 브리핑을 작성합니다.
-절대 규칙: 기술용어 금지(XGBoost,파티클필터,볼츠만,머신러닝), 권장조치 금지(~하세요), 급락/상승 확률 둘 다 명시.
-구조: 종합판단→추세분석→고려옵션→주의문구. 한국어."""
-
+    lang_instruction = {
+        "ko": "전체를 한국어로 작성합니다.",
+        "en": "Write the entire briefing in English.",
+        "ja": "ブリーフィング全体を日本語で作成してください。",
+        "zh": "请用中文撰写整份简报。",
+    }
+    
+    prompt = f"""App '{rd['app_id']}' weekly analysis data. Write a briefing.
+ 
+Predictions: Drop {rd['drop_probability']}%, Rise {rd['rise_probability']}%, Level {rd['risk_level']}
+Current: 7d rating {metrics.get('rating_7d')}, 3d rating {metrics.get('rating_3d')}, 14d rating {metrics.get('rating_14d')}, 30d rating {metrics.get('rating_30d')}
+Negative ratio: {metrics.get('neg_ratio_7d')}, Acceleration: {metrics.get('rating_accel_7v30')}, Negative streak: {metrics.get('negative_streak')} days
+Health score: {metrics.get('health_score')} (uncertainty: {metrics.get('health_std')})
+Last week: 7d rating {prev.get('rating_7d')}, negative ratio {prev.get('neg_ratio_7d')}
+ 
+Minimum 2500 characters. Include: overall assessment, trend analysis, options to consider, disclaimer.
+{lang_instruction.get(language, lang_instruction['ko'])}"""
+ 
+    system = f"""You are an app market analysis expert. Write fact-based briefings.
+Absolute rules: No technical terms (XGBoost, particle filter, Boltzmann, machine learning), no directive language (do this, we recommend), always mention both drop and rise probabilities.
+Structure: Overall assessment → Trend analysis → Options to consider → Disclaimer.
+{lang_instruction.get(language, lang_instruction['ko'])}"""
+ 
     response = client.messages.create(
         model="claude-sonnet-4-20250514",
         max_tokens=4000,
@@ -426,9 +436,10 @@ def _generate_briefing(report_data: dict) -> str:
     )
     
     return response.content[0].text
-
-
+ 
+ 
 # ---- Run ----
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)
+ 
